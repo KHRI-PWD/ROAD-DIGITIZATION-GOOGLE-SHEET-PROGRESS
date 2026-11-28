@@ -198,7 +198,37 @@ export function scoreWorkbook(raw){
  for(const t of tabs){const issue=by.get(t.kind)?.headerIssue;if(issue){t.missing=true;t.headerIssue=issue;}}
  return {base,tabs,roadCounts:{single:singles.length,segmented:split.length}};
 }
-export function normalize(data){for(const s of data.sections){let scored;if(s.entries?.some(t=>/^1\s/.test(t.name))){scored=scoreWorkbook(s.entries);for(const t of scored.tabs){s.tabs=s.tabs.filter(old=>old.kind!==t.kind);s.tabs.push(t);}}if(s.entries?.some(t=>/^1\s/.test(t.name))&&s.entries.some(t=>/^2\s/.test(t.name))){const updated=scored?.tabs.find(t=>t.kind===1);if(updated){s.tabs=s.tabs.filter(t=>t.kind!==1);s.tabs.push(updated);if(data.warnings){data.warnings=data.warnings.filter(w=>!(w.startsWith(s.section+': ')&&(w.includes('unmatched Segmented roads rows')||w.includes('segmented roads have no total stretch count'))));if(updated.unmatched)data.warnings.push(s.section+': '+updated.unmatched+' unmatched Segmented roads rows excluded; check road names.');if(updated.unknown)data.warnings.push(s.section+': '+updated.unknown+' segmented roads have no total stretch count; minimum one pending stretch used.');}}}for(let k=0;k<5;k++)if(!s.tabs.some(t=>t.kind===k))s.tabs.push({name:labels[k],kind:k,rows:0,target:0,filled:0,required:0,missing:true});if(data.warnings){
+// Dashboard-only Attingal classification correction. Raw worksheet entries
+// remain the published source and are intentionally not modified.
+function attingalScoring(section){
+ const raw=section.entries;
+ const keyify=v=>key(v).replace(/[^a-z]/g,'');
+ if(keyify(section.section)!=='thiruvananthapuramattingalroadsection')return {entries:raw,notes:[]};
+ const listed=raw.find(t=>kindOf(t.name)===0),seg=raw.find(t=>kindOf(t.name)===1);
+ if(!listed||!seg)return {entries:raw,notes:[]};
+ const canon=worksheetForScoring(listed), stretch=worksheetForScoring(seg);
+ if(canon.headerIssue||stretch.headerIssue)return {entries:raw,notes:[]};
+ const single=headerColumns(listed,0).filter(c=>listedHeaders.H.test(heading(c.label)));
+ if(single.length!==1)return {entries:raw,notes:[]};
+ const exact=(row,id,name,end)=>Number(row.cells.D)===id&&keyify(row.cells.B)===keyify(name)&&String(row.cells.J).trim()!==''&&Number(row.cells.J)===0&&Number(row.cells.K)===end;
+ const fixes=[
+  [17696,'Attingal - Chirayinkil Road',6800,'no','YES'],
+  [17940,'Perumkuzhi - Perumkuzhikadavu Road',1000,'yes','NO']
+ ];
+ const matches=fixes.map(([id,name,end,before,after])=>({rows:canon.rows.filter(r=>exact(r,id,name,end)),before,after,name}));
+ if(matches.some(x=>x.rows.length!==1||![x.before,key(x.after)].includes(key(x.rows[0].cells.H))))return {entries:raw,notes:[]};
+ const sr=segmentedRows(active(stretch.rows,2));
+ const perum=sr.filter(r=>Number(r.cells.D)===17940&&keyify(r.cells.B)===keyify(fixes[1][1]));
+ if(sr.some(r=>Number(r.cells.D)===17696||keyify(r.cells.B)===keyify(fixes[0][1]))||perum.length!==2||
+    ![1,2].every(i=>perum.some(r=>Number(r.cells.I)===i&&Number(r.cells.H)===2)))return {entries:raw,notes:[]};
+ const use=matches.filter(x=>key(x.rows[0].cells.H)===x.before);
+ if(!use.length)return {entries:raw,notes:[]};
+ const overrides=new Map(use.map(x=>[x.rows[0].number,x.after]));
+ const notes=use.map(x=>x.name+' (“Single Stretch?” scores as '+x.after+'; source entry is '+x.before.toUpperCase()+')');
+ const rows=listed.rows.map(r=>overrides.has(r.number)?{...r,cells:{...r.cells,[single[0].key]:overrides.get(r.number)}}:r);
+ return {entries:raw.map(t=>t===listed?{...listed,rows}:t),notes};
+}
+export function normalize(data){for(const s of data.sections){let scored;if(s.entries?.some(t=>/^1\s/.test(t.name))){const scoring=attingalScoring(s);s.scoreAdjustments=scoring.notes;scored=scoreWorkbook(scoring.entries);for(const t of scored.tabs){s.tabs=s.tabs.filter(old=>old.kind!==t.kind);s.tabs.push(t);}}if(s.entries?.some(t=>/^1\s/.test(t.name))&&s.entries.some(t=>/^2\s/.test(t.name))){const updated=scored?.tabs.find(t=>t.kind===1);if(updated){s.tabs=s.tabs.filter(t=>t.kind!==1);s.tabs.push(updated);if(data.warnings){data.warnings=data.warnings.filter(w=>!(w.startsWith(s.section+': ')&&(w.includes('unmatched Segmented roads rows')||w.includes('segmented roads have no total stretch count'))));if(updated.unmatched)data.warnings.push(s.section+': '+updated.unmatched+' unmatched Segmented roads rows excluded; check road names.');if(updated.unknown)data.warnings.push(s.section+': '+updated.unknown+' segmented roads have no total stretch count; minimum one pending stretch used.');}}}for(let k=0;k<5;k++)if(!s.tabs.some(t=>t.kind===k))s.tabs.push({name:labels[k],kind:k,rows:0,target:0,filled:0,required:0,missing:true});if(data.warnings){
  data.warnings=data.warnings.filter(w=>!w.startsWith(s.section+': Check worksheet headers in '));
  for(const t of s.tabs)if(t.headerIssue)data.warnings.push(s.section+': '+t.headerIssue);
 }for(const t of s.tabs)t.excluded=[2,3].includes(t.kind);}return data;}

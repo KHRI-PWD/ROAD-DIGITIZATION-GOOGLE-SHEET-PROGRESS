@@ -55,9 +55,82 @@ export function segmentedRows(rows){
  });
 }
 
+// Score a canonical view of each worksheet. Keep the published entries in their
+// original coordinates for the row viewer, downloads and future re-scoring.
+const kindOf=name=>/^1\s/.test(name)?0:/^2\s/.test(name)?1:/^3\s/.test(name)?2:/maintenance/i.test(name)?3:/general|genaral|basic road/i.test(name)?4:-1;
+const identityHeaders={
+ A:/^(?:sl|serial) no(?: number)?$|^serial number$/,
+ B:/^(?:road name(?: ce road list)?|name of road)$/,
+ C:/^(?:listed )?road length(?: km)?$/,
+ D:/^price asset id$/,
+ E:/^corr(?:ected|ceted|ecetd) road name$/,
+ F:/^road class$/,
+ G:/^(?:road number(?: only for sh| for sh only)?|sh number)$/
+};
+const commonHeaders={
+ mapped:/^mapped(?: route fully correct)?(?: yes no)?$/,
+ gis:/^(?:reference gis feature ids?(?: in the road file)?|feature id)$/,
+ start:/^start (?:location|loaction|place)$/,
+ end:/^end (?:location|place)$/,
+ from:/^start chainage(?: m)?$/,
+ to:/^end chainage(?: m)?$/,
+ within:/^continues into other sections in this district\b|^adjacent sections$/,
+ adjacent:/^adjacent pwd sections through which the road passes$|^section details$/,
+ outside:/^continues into another district\b|^other districts$/,
+ district:/^other district name(?:s| s)?$|^district details$/,
+ elsewhere:/^adjacent (?:pwd )?sections in other districts\b/,
+ remarks:/^remarks?$/
+};
+const {mapped,gis,start,end,from,to,within,adjacent,outside,district,elsewhere,remarks}=commonHeaders;
+const listedHeaders={...identityHeaders,H:/^single stretch\b/,I:/^actual length(?: km)?$/,J:from,K:to,L:start,M:end,N:gis,O:mapped,P:within,Q:adjacent,R:outside,S:district,T:elsewhere,U:remarks};
+const headersByKind=[
+ listedHeaders,
+ {...identityHeaders,H:/^total stretches(?: in this section)?$/,I:/^stretch (?:no|number)$/,J:/^(?:reason for sep[ae]rate stretch|segmentation reason)$/,K:/^(?:if other in j column explain|other reason)$/,L:/^(?:surveyed )?stretch length(?: km)?$/,M:from,N:to,O:start,P:end,Q:gis,R:mapped,S:within,T:adjacent,U:outside,V:district,W:elsewhere,X:remarks},
+ listedHeaders,
+ {A:identityHeaders.A,B:/^section label$/,C:/^(?:road name|name of road)$/,D:from,E:to,F:/^pwd road section name$/,H:/^year of last reconstruction\b/,I:/^year of last overlay\b/,J:/^year of last resurfacing\b/,K:/^year of last preventative treatment\b/,L:/^most recent surfacing thickness\b/,M:/^previous old surfacing thickness\b/,N:remarks},
+ {A:identityHeaders.A,B:/^(?:road name|name of road)$/,C:/^economic importance$/,D:/^connection to economic corridors$/,E:/^traffic volume$/,F:/^share of commercial ve(?:hicle|chicle)s?$/,G:/^public transport$/,H:/^road condition$/,I:/^climate impact$/,J:remarks}
+];
+const heading=v=>String(v??'').normalize('NFKC').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+function headerColumns(sheet,kind){
+ if(Array.isArray(sheet.columns))return sheet.columns;
+ return Object.entries(sheet.rows.find(r=>r.number===(kind<3?2:1))?.cells??{}).filter(([,v])=>filled(v)).map(([key,label])=>({key,label}));
+}
+function worksheetForScoring(sheet){
+ const kind=kindOf(sheet.name), schema=headersByKind[kind];
+ if(!schema)return sheet;
+ const columns=headerColumns(sheet,kind).map(c=>({key:c.key,label:heading(c.label)}));
+ const found=new Map();
+ for(const {key:source,label} of columns){
+  if(!/^[A-Z]+$/.test(source))continue;
+  const candidates=Object.keys(schema).filter(target=>schema[target].test(label));
+  if(candidates.length===1){const target=candidates[0];if(!found.has(target))found.set(target,[]);found.get(target).push(source);}
+ }
+ const allStationary=[...found].every(([target,sources])=>sources.includes(target));
+ const fromSource=new Map();const duplicate=[];
+ for(const [target,sources] of found){
+  // Known intact legacy template with a duplicate "Serial No." over road name.
+  if(sources.length>1&&!(kind===0&&target==='A'&&allStationary&&sources.length===2&&sources.includes('A')&&sources.includes('B'))){duplicate.push(target);continue;}
+  fromSource.set(sources.includes(target)?target:sources[0],target);
+ }
+ const used=new Set(fromSource.values());
+ // Keep known legacy label defects only on otherwise unshifted templates.
+ // Never use a fixed letter to fill a missing field on a shifted worksheet.
+ if(kind===0&&allStationary&&found.size>=18){
+  const at=c=>columns.find(x=>x.key===c)?.label??'';
+  const legacy={B:!at('B')||at('B')==='serial no',E:/^\d+(?: \d+)?$/.test(at('E')),R:at('R')==='no'};
+  for(const [c,allow] of Object.entries(legacy))if(allow&&!used.has(c)&&!fromSource.has(c)){fromSource.set(c,c);used.add(c);}
+ }
+ const must=kind===0?'BDEFHIJKLMNOPR':kind===1?'BDHIJLMNOPQRSU':kind===4?'BCDEFGHI':'';
+ const presentRows=sheet.rows.some(r=>r.number>(kind<3?2:1)&&Object.entries(r.cells).some(([c,v])=>c!=='A'&&filled(v)));
+ const missing=[...must].filter(k=>!used.has(k));
+ const headerIssue=presentRows&&(duplicate.length||missing.length)?'Check worksheet headers in '+sheet.name+' (missing or ambiguous field labels).':null;
+ if(!headerIssue&&[...fromSource].every(([source,target])=>source===target)&&sheet.rows.every(r=>Object.keys(r.cells).every(c=>fromSource.has(c))))return sheet;
+ const rows=sheet.rows.map(r=>({number:r.number,cells:Object.fromEntries([...fromSource].map(([source,target])=>[target,r.cells[source]]))}));
+ return {...sheet,rows,headerIssue};
+}
+
 export function scoreWorkbook(raw){
- const kindOf=name=>/^1\s/.test(name)?0:/^2\s/.test(name)?1:/^3\s/.test(name)?2:/maintenance/i.test(name)?3:/general|genaral|basic road/i.test(name)?4:-1;
- const by=new Map(raw.map(t=>[kindOf(t.name),t]));
+ const by=new Map(raw.map(worksheetForScoring).map(t=>[kindOf(t.name),t]));
  const listed=active(by.get(0)?.rows||[],2).filter(r=>filled(r.cells.B)||filled(r.cells.E));
  const singles=listed.filter(r=>key(r.cells.H)!=='no'),split=listed.filter(r=>key(r.cells.H)==='no');
  const base=listed.length,tabs=[];
@@ -122,9 +195,13 @@ export function scoreWorkbook(raw){
   }
   tabs.push({name:general.name,kind,rows:matched,target:roads.size,filled:count,required:roads.size*fieldsPerRoad,nil:false,maintenanceVersion:kind===3?6:undefined,unmatched:rows.length-consumed.size});
  }
+ for(const t of tabs){const issue=by.get(t.kind)?.headerIssue;if(issue){t.missing=true;t.headerIssue=issue;}}
  return {base,tabs,roadCounts:{single:singles.length,segmented:split.length}};
 }
-export function normalize(data){for(const s of data.sections){let scored;if(s.entries?.some(t=>/^1\s/.test(t.name))){scored=scoreWorkbook(s.entries);for(const t of scored.tabs){s.tabs=s.tabs.filter(old=>old.kind!==t.kind);s.tabs.push(t);}}if(s.entries?.some(t=>/^1\s/.test(t.name))&&s.entries.some(t=>/^2\s/.test(t.name))){const updated=scored?.tabs.find(t=>t.kind===1);if(updated){s.tabs=s.tabs.filter(t=>t.kind!==1);s.tabs.push(updated);if(data.warnings){data.warnings=data.warnings.filter(w=>!(w.startsWith(s.section+': ')&&(w.includes('unmatched Segmented roads rows')||w.includes('segmented roads have no total stretch count'))));if(updated.unmatched)data.warnings.push(s.section+': '+updated.unmatched+' unmatched Segmented roads rows excluded; check road names.');if(updated.unknown)data.warnings.push(s.section+': '+updated.unknown+' segmented roads have no total stretch count; minimum one pending stretch used.');}}}for(let k=0;k<5;k++)if(!s.tabs.some(t=>t.kind===k))s.tabs.push({name:labels[k],kind:k,rows:0,target:0,filled:0,required:0,missing:true});for(const t of s.tabs)t.excluded=[2,3].includes(t.kind);}return data;}
+export function normalize(data){for(const s of data.sections){let scored;if(s.entries?.some(t=>/^1\s/.test(t.name))){scored=scoreWorkbook(s.entries);for(const t of scored.tabs){s.tabs=s.tabs.filter(old=>old.kind!==t.kind);s.tabs.push(t);}}if(s.entries?.some(t=>/^1\s/.test(t.name))&&s.entries.some(t=>/^2\s/.test(t.name))){const updated=scored?.tabs.find(t=>t.kind===1);if(updated){s.tabs=s.tabs.filter(t=>t.kind!==1);s.tabs.push(updated);if(data.warnings){data.warnings=data.warnings.filter(w=>!(w.startsWith(s.section+': ')&&(w.includes('unmatched Segmented roads rows')||w.includes('segmented roads have no total stretch count'))));if(updated.unmatched)data.warnings.push(s.section+': '+updated.unmatched+' unmatched Segmented roads rows excluded; check road names.');if(updated.unknown)data.warnings.push(s.section+': '+updated.unknown+' segmented roads have no total stretch count; minimum one pending stretch used.');}}}for(let k=0;k<5;k++)if(!s.tabs.some(t=>t.kind===k))s.tabs.push({name:labels[k],kind:k,rows:0,target:0,filled:0,required:0,missing:true});if(data.warnings){
+ data.warnings=data.warnings.filter(w=>!w.startsWith(s.section+': Check worksheet headers in '));
+ for(const t of s.tabs)if(t.headerIssue)data.warnings.push(s.section+': '+t.headerIssue);
+}for(const t of s.tabs)t.excluded=[2,3].includes(t.kind);}return data;}
 function xml(str){const d=new DOMParser().parseFromString(str,'application/xml');if(d.getElementsByTagName('parsererror').length)throw Error('Invalid workbook XML');return d;}
 const tags=(el,name)=>[...el.getElementsByTagNameNS('*',name)];
 async function textFile(zip,path){const f=zip.file(path);if(!f)throw Error('Missing workbook component: '+path);return await f.async('string');}
@@ -160,12 +237,6 @@ export function viewableEntries(raw){
  return raw.map(t=>{const headerNumber=/^[123]\s/.test(t.name.trim())?2:1;
  const header=t.rows.find(r=>r.number===headerNumber)?.cells||{};
  const columns=Object.keys(header).filter(c=>filled(header[c])&&!/contact|phone|mobile|email/i.test(String(header[c]))).map(key=>({key,label:String(header[key])}));
- // Preserve standard segmented fields even when their header cells were cleared.
- if(/^2\s/.test(t.name.trim())){
-  const names=['Serial number','Road name','Road length','PRICE asset ID','Corrected road name','Road class','SH number','Total stretches','Stretch number','Segmentation reason','Other reason','Stretch length','Start chainage','End chainage','Start place','End place','Feature ID','Mapped','Adjacent sections','Section details','Other districts','District details','Adjacent sections in other districts','Remarks'];
-  for(let i=0;i<names.length;i++){const key=String.fromCharCode(65+i);if(!columns.some(c=>c.key===key)&&!filled(header[key]))columns.push({key,label:names[i]});}
-  columns.sort((a,b)=>a.key.localeCompare(b.key));
- }
  const rows=t.rows.filter(r=>r.number>headerNumber&&columns.some(c=>c.key!=='A'&&filled(r.cells[c.key]))).map(r=>({number:r.number,cells:Object.fromEntries(columns.map(c=>[c.key,r.cells[c.key]??'']))}));
  return {name:t.name,columns,rows};
  });

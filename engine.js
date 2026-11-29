@@ -40,9 +40,20 @@ const serial=v=>filled(v)&&Number.isFinite(Number(v))?String(Number(v)):key(v);
 const active=(rows,header)=>rows.filter(r=>r.number>header&&Object.entries(r.cells).some(([c,v])=>c!=='A'&&filled(v)));
 // Carry only shared road metadata inside an explicitly bounded stretch group.
 export function segmentedRows(rows){
- let shared=null,previous=0,parentSerial='';
+ let shared=null,previous=0,parentSerial='',previousStretch=0,previousEnd;
  return rows.map(row=>{
   const r={...row.cells};
+  // A bounded 'do' (ditto) stretch repeats the preceding road identity.
+  // Do not interpret a standalone marker, a new stretch group, or a row
+  // with an explicit conflicting road name or PRICE ID as a continuation.
+  const ditto=v=>/^do\.?$/.test(key(v));
+  if(shared&&filled(shared.B)&&filled(shared.D)&&!ditto(shared.B)&&!ditto(shared.D)&&
+     !filled(r.A)&&row.number===previous+1&&Number.isInteger(previousStretch)&&previousStretch>0&&
+     Number(r.I)===previousStretch+1&&filled(previousEnd)&&filled(r.M)&&
+     Number.isFinite(Number(r.M))&&Number(previousEnd)===Number(r.M)&&
+     ['B','D','E'].every(c=>ditto(r[c]))){
+    for(const c of 'BCDE')if(ditto(r[c]))delete r[c];
+  }
   const changedName=filled(r.B)&&shared&&identity(r.B)!==identity(shared.B);
   const changedAsset=filled(r.D)&&shared&&filled(shared.D)&&key(r.D)!==key(shared.D);
   const changedSerial=filled(r.A)&&(!shared||serial(r.A)!==serial(shared.A));
@@ -50,7 +61,7 @@ export function segmentedRows(rows){
   if(starts){shared={};parentSerial=serial(r.A);}
   else for(const c of 'ABCDEFGH')if(!filled(r[c])&&filled(shared[c]))r[c]=shared[c];
   for(const c of 'ABCDEFGH')if(filled(r[c]))shared[c]=r[c];
-  previous=row.number;
+  previous=row.number;previousStretch=Number(r.I);previousEnd=r.N;
   return {...row,cells:r,parentSerial};
  });
 }

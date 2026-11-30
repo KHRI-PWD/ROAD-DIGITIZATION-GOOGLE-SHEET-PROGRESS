@@ -39,8 +39,8 @@ function nearGeneralName(a,b){
 const serial=v=>filled(v)&&Number.isFinite(Number(v))?String(Number(v)):key(v);
 const active=(rows,header)=>rows.filter(r=>r.number>header&&Object.entries(r.cells).some(([c,v])=>c!=='A'&&filled(v)));
 // Carry only shared road metadata inside an explicitly bounded stretch group.
-export function segmentedRows(rows){
- let shared=null,previous=0,parentSerial='',previousStretch=0,previousEnd;
+export function segmentedRows(rows,{allowQuoteDitto=false}={}){
+ let shared=null,previous=0,parentSerial='',previousStretch=0,previousEnd,prior;
  return rows.map(row=>{
   const r={...row.cells};
   // A bounded 'do' (ditto) stretch repeats the preceding road identity.
@@ -54,6 +54,17 @@ export function segmentedRows(rows){
      ['B','D','E'].every(c=>ditto(r[c]))){
     for(const c of 'BCDE')if(ditto(r[c]))delete r[c];
   }
+  // Vatakara's quote mark is a ditto only inside a verified stretch sequence.
+  const sameChainage=filled(previousEnd)&&filled(r.M)&&Number.isFinite(Number(r.M))&&Number(previousEnd)===Number(r.M);
+  // For this identified road only, the documented bridge separates these two
+  // reaches. Keep the gap as entered; do not join or rewrite the chainages.
+  const bridgeBreak=key(shared?.D)==='pwd05030304017153'&&key(prior?.J)==='other departmental bridge'&&
+    previousStretch===1&&Number(previousEnd)===3500&&Number(r.M)===3840&&key(prior?.P)==='vengoli'&&
+    key(r.O)==='vengoli'&&key(prior?.Q)==='4789.0'&&key(r.Q)===key(prior?.Q);
+  if(allowQuoteDitto&&key(r.B)==='"'&&!filled(r.A)&&!filled(r.D)&&!filled(r.E)&&
+     filled(shared?.B)&&filled(shared?.D)&&row.number===previous+1&&Number.isInteger(previousStretch)&&
+     previousStretch>=1&&Number(r.I)===previousStretch+1&&Number(r.I)<=Number(shared.H)&&
+     (sameChainage||bridgeBreak))delete r.B;
   const changedName=filled(r.B)&&shared&&identity(r.B)!==identity(shared.B);
   const changedAsset=filled(r.D)&&shared&&filled(shared.D)&&key(r.D)!==key(shared.D);
   const changedSerial=filled(r.A)&&(!shared||serial(r.A)!==serial(shared.A));
@@ -61,7 +72,7 @@ export function segmentedRows(rows){
   if(starts){shared={};parentSerial=serial(r.A);}
   else for(const c of 'ABCDEFGH')if(!filled(r[c])&&filled(shared[c]))r[c]=shared[c];
   for(const c of 'ABCDEFGH')if(filled(r[c]))shared[c]=r[c];
-  previous=row.number;previousStretch=Number(r.I);previousEnd=r.N;
+  previous=row.number;previousStretch=Number(r.I);previousEnd=r.N;prior=r;
   return {...row,cells:r,parentSerial};
  });
 }
@@ -140,7 +151,7 @@ function worksheetForScoring(sheet){
  return {...sheet,rows,headerIssue};
 }
 
-export function scoreWorkbook(raw){
+export function scoreWorkbook(raw,options){
  const by=new Map(raw.map(worksheetForScoring).map(t=>[kindOf(t.name),t]));
  const listed=active(by.get(0)?.rows||[],2).filter(r=>filled(r.cells.B)||filled(r.cells.E));
  const singles=listed.filter(r=>key(r.cells.H)!=='no'),split=listed.filter(r=>key(r.cells.H)==='no');
@@ -149,7 +160,7 @@ export function scoreWorkbook(raw){
   if(kind===0){const scored=scoreSheet(t.name,singles,0,0);scored.notApplicable=listed.length>0&&singles.length===0;tabs.push(scored);}
   if(kind===2)tabs.push({...scoreSheet(t.name,t.rows,base,kind),excluded:kind===2});
  }
- const seg=by.get(1),segRows=segmentedRows(active(seg?.rows||[],2)),used=new Set();let required=0,done=0,stretchTarget=0,stretchRows=0,unknown=0;
+ const seg=by.get(1),segRows=segmentedRows(active(seg?.rows||[],2),options),used=new Set();let required=0,done=0,stretchTarget=0,stretchRows=0,unknown=0;
  const parentIdentities=new Map(listed.map(p=>[p,[p.cells.B,p.cells.E].filter(filled).map(identity)]));
  const segmentParents=new Map(segRows.map(r=>{const ids=[r.cells.B,r.cells.E].filter(filled).map(identity);return [r,listed.filter(p=>parentIdentities.get(p).some(n=>ids.includes(n)))];}));
  for(const road of split){
@@ -239,7 +250,7 @@ function attingalScoring(section){
  const rows=listed.rows.map(r=>overrides.has(r.number)?{...r,cells:{...r.cells,[single[0].key]:overrides.get(r.number)}}:r);
  return {entries:raw.map(t=>t===listed?{...listed,rows}:t),notes};
 }
-export function normalize(data){for(const s of data.sections){let scored;if(s.entries?.some(t=>/^1\s/.test(t.name))){const scoring=attingalScoring(s);s.scoreAdjustments=scoring.notes;scored=scoreWorkbook(scoring.entries);for(const t of scored.tabs){s.tabs=s.tabs.filter(old=>old.kind!==t.kind);s.tabs.push(t);}}if(s.entries?.some(t=>/^1\s/.test(t.name))&&s.entries.some(t=>/^2\s/.test(t.name))){const updated=scored?.tabs.find(t=>t.kind===1);if(updated){s.tabs=s.tabs.filter(t=>t.kind!==1);s.tabs.push(updated);if(data.warnings){data.warnings=data.warnings.filter(w=>!(w.startsWith(s.section+': ')&&(w.includes('unmatched Segmented roads rows')||w.includes('segmented roads have no total stretch count'))));if(updated.unmatched)data.warnings.push(s.section+': '+updated.unmatched+' unmatched Segmented roads rows excluded; check road names.');if(updated.unknown)data.warnings.push(s.section+': '+updated.unknown+' segmented roads have no total stretch count; minimum one pending stretch used.');}}}for(let k=0;k<5;k++)if(!s.tabs.some(t=>t.kind===k))s.tabs.push({name:labels[k],kind:k,rows:0,target:0,filled:0,required:0,missing:true});if(data.warnings){
+export function normalize(data){for(const s of data.sections){let scored;if(s.entries?.some(t=>/^1\s/.test(t.name))){const scoring=attingalScoring(s);s.scoreAdjustments=scoring.notes;scored=scoreWorkbook(scoring.entries,{allowQuoteDitto:key(s.division)==='kozhikode'&&/^vatakara(?: road)? section$/.test(key(s.section).replace(/_+$/,''))});for(const t of scored.tabs){s.tabs=s.tabs.filter(old=>old.kind!==t.kind);s.tabs.push(t);}}if(s.entries?.some(t=>/^1\s/.test(t.name))&&s.entries.some(t=>/^2\s/.test(t.name))){const updated=scored?.tabs.find(t=>t.kind===1);if(updated){s.tabs=s.tabs.filter(t=>t.kind!==1);s.tabs.push(updated);if(data.warnings){data.warnings=data.warnings.filter(w=>!(w.startsWith(s.section+': ')&&(w.includes('unmatched Segmented roads rows')||w.includes('segmented roads have no total stretch count'))));if(updated.unmatched)data.warnings.push(s.section+': '+updated.unmatched+' unmatched Segmented roads rows excluded; check road names.');if(updated.unknown)data.warnings.push(s.section+': '+updated.unknown+' segmented roads have no total stretch count; minimum one pending stretch used.');}}}for(let k=0;k<5;k++)if(!s.tabs.some(t=>t.kind===k))s.tabs.push({name:labels[k],kind:k,rows:0,target:0,filled:0,required:0,missing:true});if(data.warnings){
  data.warnings=data.warnings.filter(w=>!w.startsWith(s.section+': Check worksheet headers in '));
  for(const t of s.tabs)if(t.headerIssue)data.warnings.push(s.section+': '+t.headerIssue);
 }for(const t of s.tabs)t.excluded=[2,3].includes(t.kind);}return data;}

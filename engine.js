@@ -163,6 +163,15 @@ export function scoreWorkbook(raw,options){
  const seg=by.get(1),segRows=segmentedRows(active(seg?.rows||[],2),options),used=new Set();let required=0,done=0,stretchTarget=0,stretchRows=0,unknown=0;
  const parentIdentities=new Map(listed.map(p=>[p,[p.cells.B,p.cells.E].filter(filled).map(identity)]));
  const segmentParents=new Map(segRows.map(r=>{const ids=[r.cells.B,r.cells.E].filter(filled).map(identity);return [r,listed.filter(p=>parentIdentities.get(p).some(n=>ids.includes(n)))];}));
+ // Pala dashboard reconciliation approved for this exact parent and pair only.
+ // Do not rewrite source names, PRICE IDs or chainages.
+ const palaParent=split.filter(r=>key(r.cells.D)==='pw05010504016359'&&key(r.cells.E)==='pala mevida road');
+ const palaPair=segRows.filter(r=>key(r.cells.D)==='pw05010504016575'&&key(r.cells.B)==='pala mevida'&&key(r.cells.E)==='pala mevida');
+ const palaAlias=options?.allowPalaMevida===true&&palaParent.length===1&&
+  listed.filter(r=>key(r.cells.D)==='pw05010504016359').length===1&&
+  !listed.some(r=>key(r.cells.D)==='pw05010504016575')&&
+  palaPair.length===2&&palaPair.every(r=>(Number(r.cells.H)===2||(Number(r.cells.I)===2&&!filled(r.cells.H)))&&segmentParents.get(r).length===0)&&palaPair.some(r=>Number(r.cells.I)===1&&Number(r.cells.H)===2)&&
+  [1,2].every(n=>palaPair.some(r=>Number(r.cells.I)===n));
  for(const road of split){
   const aliases=[road.cells.B,road.cells.E].filter(filled).map(roadKey);
   const roadSerial=serial(road.cells.A),uniqueSerial=roadSerial&&listed.filter(r=>serial(r.cells.A)===roadSerial).length===1;
@@ -171,6 +180,7 @@ export function scoreWorkbook(raw,options){
   const matches=segRows.filter(r=>{
    const namedParents=segmentParents.get(r);
    if(namedParents.length===1)return namedParents[0]===road;
+   if(palaAlias&&palaPair.includes(r))return road===palaParent[0];
    // A unique PRICE asset identifies the parent even when stretch names differ.
    if(uniqueAsset&&filled(r.cells.D))return key(r.cells.D)===asset;
    const names=[r.cells.B,r.cells.E].filter(filled).map(roadKey);
@@ -250,7 +260,7 @@ function attingalScoring(section){
  const rows=listed.rows.map(r=>overrides.has(r.number)?{...r,cells:{...r.cells,[single[0].key]:overrides.get(r.number)}}:r);
  return {entries:raw.map(t=>t===listed?{...listed,rows}:t),notes};
 }
-export function normalize(data){for(const s of data.sections){let scored;if(s.entries?.some(t=>/^1\s/.test(t.name))){const scoring=attingalScoring(s);s.scoreAdjustments=scoring.notes;scored=scoreWorkbook(scoring.entries,{allowQuoteDitto:key(s.division)==='kozhikode'&&/^vatakara(?: road)? section$/.test(key(s.section).replace(/_+$/,''))});for(const t of scored.tabs){s.tabs=s.tabs.filter(old=>old.kind!==t.kind);s.tabs.push(t);}}if(s.entries?.some(t=>/^1\s/.test(t.name))&&s.entries.some(t=>/^2\s/.test(t.name))){const updated=scored?.tabs.find(t=>t.kind===1);if(updated){s.tabs=s.tabs.filter(t=>t.kind!==1);s.tabs.push(updated);if(data.warnings){data.warnings=data.warnings.filter(w=>!(w.startsWith(s.section+': ')&&(w.includes('unmatched Segmented roads rows')||w.includes('segmented roads have no total stretch count'))));if(updated.unmatched)data.warnings.push(s.section+': '+updated.unmatched+' unmatched Segmented roads rows excluded; check road names.');if(updated.unknown)data.warnings.push(s.section+': '+updated.unknown+' segmented roads have no total stretch count; minimum one pending stretch used.');}}}for(let k=0;k<5;k++)if(!s.tabs.some(t=>t.kind===k))s.tabs.push({name:labels[k],kind:k,rows:0,target:0,filled:0,required:0,missing:true});if(data.warnings){
+export function normalize(data){for(const s of data.sections){let scored;if(s.entries?.some(t=>/^1\s/.test(t.name))){const scoring=attingalScoring(s);s.scoreAdjustments=scoring.notes;scored=scoreWorkbook(scoring.entries,{allowPalaMevida:key(s.division)==='kottayam'&&key(s.section)==='pala road section',allowQuoteDitto:key(s.division)==='kozhikode'&&/^vatakara(?: road)? section$/.test(key(s.section).replace(/_+$/,''))});for(const t of scored.tabs){s.tabs=s.tabs.filter(old=>old.kind!==t.kind);s.tabs.push(t);}}if(s.entries?.some(t=>/^1\s/.test(t.name))&&s.entries.some(t=>/^2\s/.test(t.name))){const updated=scored?.tabs.find(t=>t.kind===1);if(updated){s.tabs=s.tabs.filter(t=>t.kind!==1);s.tabs.push(updated);if(data.warnings){data.warnings=data.warnings.filter(w=>!(w.startsWith(s.section+': ')&&(w.includes('unmatched Segmented roads rows')||w.includes('segmented roads have no total stretch count'))));if(updated.unmatched)data.warnings.push(s.section+': '+updated.unmatched+' unmatched Segmented roads rows excluded; check road names.');if(updated.unknown)data.warnings.push(s.section+': '+updated.unknown+' segmented roads have no total stretch count; minimum one pending stretch used.');}}}for(let k=0;k<5;k++)if(!s.tabs.some(t=>t.kind===k))s.tabs.push({name:labels[k],kind:k,rows:0,target:0,filled:0,required:0,missing:true});if(data.warnings){
  data.warnings=data.warnings.filter(w=>!w.startsWith(s.section+': Check worksheet headers in '));
  for(const t of s.tabs)if(t.headerIssue)data.warnings.push(s.section+': '+t.headerIssue);
 }for(const t of s.tabs)t.excluded=[2,3].includes(t.kind);}return data;}
